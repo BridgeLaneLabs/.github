@@ -7,7 +7,7 @@ Two jobs, both org-wide:
 
 | Workflow | What it does | Call it with |
 |---|---|---|
-| [`baseline.yml`](.github/workflows/baseline.yml) | The baseline check: template setup finished, no placeholders, ports on `127.0.0.1` and matching the [port list](https://github.com/BridgeLaneLabs/handbook/blob/main/workflow/ports.md), README has a Status section, WORKFLOW.md is a pointer. | `uses: BridgeLaneLabs/.github/.github/workflows/baseline.yml@v1` |
+| [`baseline.yml`](.github/workflows/baseline.yml) | The baseline check: template setup finished, no placeholders, ports on `127.0.0.1` and matching the [port list](https://github.com/BridgeLaneLabs/handbook/blob/main/workflow/ports.md), README has a Status section, AGENTS.md is there, WORKFLOW.md is a pointer. | `uses: BridgeLaneLabs/.github/.github/workflows/baseline.yml@v1` |
 | [`python-app.yml`](.github/workflows/python-app.yml) | Test, build & ship to UAT for a FastAPI + Docker project: tests, build-and-check, publish to GHCR on `main`. | `uses: BridgeLaneLabs/.github/.github/workflows/python-app.yml@v1` |
 
 The project template's `.github/workflows/ci.yml` shows both calls. What "started" means and why: [Starting a project](https://github.com/BridgeLaneLabs/handbook/blob/main/workflow/starting-a-project.md).

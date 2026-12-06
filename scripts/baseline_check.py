@@ -11,6 +11,7 @@ It fails if:
   - a compose file publishes a port that isn't on 127.0.0.1,
   - compose.yaml's 127.0.0.1 port isn't the one the handbook's port list gives this repo,
   - README.md has no "## Status" section,
+  - there's no AGENTS.md (the instructions file Copilot, Gemini and other AI tools read),
   - docs/WORKFLOW.md is a full copy instead of a short pointer to the handbook.
 The rules and the reasons: https://github.com/BridgeLaneLabs/handbook/blob/main/workflow/starting-a-project.md
 
@@ -174,7 +175,13 @@ def main() -> int:
     else:
         r.ok("README has a Status section")
 
-    # 5. WORKFLOW.md is a pointer, not a stale copy
+    # 5. One set of rules for every AI tool
+    if "AGENTS.md" in files:
+        r.ok("AGENTS.md is there")
+    else:
+        r.fail("No AGENTS.md.", fix="add the short AGENTS.md from the project template (it points other AI tools at CLAUDE.md).")
+
+    # 6. WORKFLOW.md is a pointer, not a stale copy
     wf = read_text(root / "docs/WORKFLOW.md") if "docs/WORKFLOW.md" in files else None
     if wf is not None and len(wf.splitlines()) > 30:
         r.fail("docs/WORKFLOW.md is a full copy; copies go stale.", "docs/WORKFLOW.md",
