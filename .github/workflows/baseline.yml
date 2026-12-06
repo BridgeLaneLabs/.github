@@ -1,0 +1,50 @@
+# Baseline check, shared by every Bridge Lane Labs repo.
+# Fails a pull request if the repo isn't a properly started project that follows the shared rules
+# (template setup finished, no placeholders, 127.0.0.1 ports matching the handbook's port list,
+# README has a Status section, WORKFLOW.md is a pointer). Details: scripts/baseline_check.py
+#
+# Call it from a repo's .github/workflows/ci.yml:
+#   jobs:
+#     baseline:
+#       uses: BridgeLaneLabs/.github/.github/workflows/baseline.yml@v1
+#
+# Run the same check on your PC, inside the project folder:
+#   python D:\dev\.github\scripts\baseline_check.py
+name: Baseline check
+
+on:
+  workflow_call:
+    inputs:
+      template:
+        description: "true only in project-template itself: placeholders are expected there"
+        type: boolean
+        default: false
+      tools-ref:
+        description: "Which version of BridgeLaneLabs/.github to take the check script from. Keep it equal to the @version you call."
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the shared check script
+        uses: actions/checkout@v4
+        with:
+          repository: BridgeLaneLabs/.github
+          ref: ${{ inputs.tools-ref }}
+          path: .bll-tools
+          sparse-checkout: scripts
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Baseline check
+        run: python .bll-tools/scripts/baseline_check.py --repo "${{ github.event.repository.name }}" ${{ inputs.template && '--template' || '' }}

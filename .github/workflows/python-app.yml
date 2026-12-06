@@ -1,0 +1,140 @@
+# Test, build & ship to UAT: the standard CI for a Bridge Lane Labs FastAPI + Docker project.
+# Kept once here; every repo calls it, pinned to a version, so a fix here reaches all of them.
+#
+# Call it from a repo's .github/workflows/ci.yml (see the project template):
+#   jobs:
+#     app:
+#       uses: BridgeLaneLabs/.github/.github/workflows/python-app.yml@v1
+#       permissions: { contents: read, packages: write }
+#       with:
+#         home-page-contains: "Dent Lines"
+#
+# Three stages:
+#   tests            the Python tests in tests/ (no Docker, no internet). Same as: python -m pytest
+#   build-and-check  docker compose up --build -d from a fresh clone, then /health and the home page
+#   publish          main only: push the image to GHCR as :sha-<commit> (permanent) and :uat
+#                    for amd64 (PCs) and arm64 (the Oracle servers)
+name: Test, build & ship to UAT
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: "Same as the Dockerfile"
+        type: string
+        default: "3.12"
+      home-page-contains:
+        description: "Text the home page must contain. Empty = only check it loads."
+        type: string
+        default: ""
+      publish:
+        description: "Publish the image to GHCR on main"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest
+
+  build-and-check:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start (same as a fresh clone on any PC)
+        # compose.yaml alone: the dev proxy name is opt-in, so CI doesn't need it.
+        run: docker compose up --build -d
+
+      - name: Wait until healthy
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")
+            echo "health: $status"
+            [ "$status" = "healthy" ] && exit 0
+            sleep 2
+          done
+          echo "Never became healthy"; exit 1
+
+      - name: Check the page and /health
+        env:
+          WANT: ${{ inputs.home-page-contains }}
+        run: |
+          # Ask from inside the container, so it works whatever port the project publishes.
+          get() { docker compose exec -T web python -c "import urllib.request,sys; sys.stdout.write(urllib.request.urlopen('http://127.0.0.1:8000$1').read().decode())"; }
+          get /health | tee /dev/stderr | grep -q '"ok"'
+          page=$(get /)
+          if [ -n "$WANT" ]; then grep -qF "$WANT" <<<"$page" || { echo "Home page doesn't contain: $WANT"; exit 1; }; fi
+          echo "Up and healthy"
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose logs
+
+      - name: Clean up
+        if: always()
+        run: docker compose down
+
+  publish:
+    needs: build-and-check
+    if: inputs.publish && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name (GHCR needs lowercase)
+        id: name
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build for amd64 + arm64 and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:sha-${{ steps.name.outputs.sha }}
+            ${{ steps.name.outputs.image }}:uat
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        run: |
+          echo "Published ${{ steps.name.outputs.image }}:sha-${{ steps.name.outputs.sha }} and :uat" | tee -a "$GITHUB_STEP_SUMMARY"
