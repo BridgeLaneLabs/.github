@@ -1,0 +1,37 @@
+# Port audit: every BridgeLaneLabs repo, its default branch and every open pull request branch,
+# checked against the handbook's port list. Catches clashes in repos that don't call the baseline
+# check yet, and in work-in-progress branches, before two projects fight over a port on a PC.
+#
+# Private repos are only visible with a token: add a repository secret PORT_AUDIT_TOKEN here
+# (fine-grained, BridgeLaneLabs, all repositories, read-only Contents + Pull requests + Metadata).
+# Without it the audit still runs on the public repos and says which it couldn't see.
+#
+# Same audit on your PC, from the clones in D:\dev:  python D:\dev\.github\scripts\port_audit.py --local D:\dev
+name: Port audit
+
+on:
+  schedule:
+    - cron: "17 11 * * *"   # every day, 6:17 AM Pittsburgh (EST)
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Audit every repo's ports
+        env:
+          GH_TOKEN: ${{ secrets.PORT_AUDIT_TOKEN || github.token }}
+        run: python scripts/port_audit.py --org BridgeLaneLabs

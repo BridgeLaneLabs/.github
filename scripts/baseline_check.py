@@ -10,6 +10,7 @@ It fails if:
     (HANDOFF.md history notes and links to BridgeLaneLabs/project-template are fine),
   - a compose file publishes a port that isn't on 127.0.0.1,
   - compose.yaml's 127.0.0.1 port isn't the one the handbook's port list gives this repo,
+  - any compose file publishes a port the port list gives to another repo,
   - README.md has no "## Status" section,
   - there's no AGENTS.md (the one rules file for every AI tool; CLAUDE.md imports it),
   - docs/WORKFLOW.md is a full copy instead of a short pointer to the handbook.
@@ -19,6 +20,7 @@ Options:
   --template          this repo IS the template: placeholders are expected, not errors
   --repo NAME         repo name to look up in the port list (default: this folder's name)
   --ports-file PATH   read the port list from a local file instead of the handbook on GitHub
+  --live              also check Docker on this PC: is one of our ports already used by another project's container?
 """
 import argparse
 import os
@@ -77,6 +79,39 @@ def read_text(path: Path) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
+COMPOSE_FILE = re.compile(r"^(docker-)?compose[\w.-]*\.ya?ml$")
+
+
+def published_ports(texts: dict[str, str]) -> list[tuple[str, int, str, int, int]]:
+    """Every published port in these compose files: (file, line, host ip, host port, container port)."""
+    out = []
+    for f, text in texts.items():
+        for n, line in enumerate(text.splitlines(), 1):
+            m = PORT_LINE.match(line)
+            if m:
+                out.append((f, n, m["ip"] or "0.0.0.0", int(m["host"]), int(m["inside"])))
+    return out
+
+
+def live_ports() -> dict[int, list[tuple[str, str]]] | None:
+    """Ports published by running containers: port -> [(container, compose project)]. None if Docker isn't reachable."""
+    fmt = '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Ports}}'
+    try:
+        out = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    busy: dict[int, list[tuple[str, str]]] = {}
+    for row in out.stdout.splitlines():
+        name, project, ports = (row.split("\t") + ["", ""])[:3]
+        for m in re.finditer(r":(\d+)->", ports):
+            busy.setdefault(int(m[1]), [])
+            if (name, project) not in busy[int(m[1])]:
+                busy[int(m[1])].append((name, project))
+    return busy
+
+
 def port_list(ports_file: str | None) -> dict[str, int]:
     if ports_file:
         text = Path(ports_file).read_text(encoding="utf-8")
@@ -91,6 +126,7 @@ def main() -> int:
     ap.add_argument("--template", action="store_true")
     ap.add_argument("--repo", default="")
     ap.add_argument("--ports-file", default="")
+    ap.add_argument("--live", action="store_true", help="also check running containers (on your PC, before docker compose up)")
     ap.add_argument("path", nargs="?", default=".")
     a = ap.parse_args()
 
@@ -129,41 +165,68 @@ def main() -> int:
     if not found:
         r.ok("no template placeholders left")
 
-    # 3. Ports: 127.0.0.1 only, and compose.yaml uses this repo's port from the list
-    compose_files = [f for f in files if re.match(r"^(docker-)?compose[\w.-]*\.ya?ml$", f)]
-    local_ports, bad = [], 0
-    for f in compose_files:
-        for n, line in enumerate((read_text(root / f) or "").splitlines(), 1):
-            m = PORT_LINE.match(line)
-            if not m:
-                continue
-            if m["ip"] != "127.0.0.1":
-                bad += 1
-                r.fail(f"Port {m['host']} is open to your whole network.", f, n,
-                       fix=f'write it as "127.0.0.1:{m["host"]}:{m["inside"]}".')
-            elif f == "compose.yaml":
-                local_ports.append(int(m["host"]))
+    # 3. Ports: 127.0.0.1 only, compose.yaml uses this repo's listed port, and no port belongs to another repo
+    compose_files = [f for f in files if COMPOSE_FILE.match(f)]
+    published = published_ports({f: read_text(root / f) or "" for f in compose_files})
+    bad = 0
+    for f, n, ip, host, inside in published:
+        if ip != "127.0.0.1":
+            bad += 1
+            r.fail(f"Port {host} is open to your whole network.", f, n,
+                   fix=f'write it as "127.0.0.1:{host}:{inside}".')
     if not bad:
         r.ok("every published port is on 127.0.0.1")
 
+    owners: dict[int, str] = {}
+    if not a.template:
+        try:
+            owners = {port: name for name, port in port_list(a.ports_file or None).items()}
+        except Exception as e:  # network trouble shouldn't hide the other results
+            r.fail(f"Couldn't read the port list ({e}).")
+    mine = {p for p, name in owners.items() if name == repo}
+    taken = 0
+    for f, n, ip, host, inside in published:
+        owner = owners.get(host)
+        if owner and owner != repo:
+            taken += 1
+            r.fail(f"Port {host} belongs to {owner} in the port list; both can't run at once.", f, n,
+                   fix=f"use this repo's own port{' ' + str(min(mine)) if mine else ''}. See {HANDBOOK}/ports.md")
+    if owners and not taken:
+        r.ok("no port here belongs to another repo")
+
     if "compose.yaml" in files:
-        want = int(PLACEHOLDER_PORT) if a.template else None
-        if not a.template:
-            try:
-                want = port_list(a.ports_file or None).get(repo)
-            except Exception as e:  # network trouble shouldn't hide the other results
-                r.fail(f"Couldn't read the port list ({e}).")
-                want = -1
-            if want is None:
-                r.fail(f"{repo} isn't in the port list.", "compose.yaml",
-                       fix=f"add a row for it in {HANDBOOK}/ports.md (next free port), then use that port.")
-        if want and want > 0:
+        local_ports = [host for f, n, ip, host, inside in published if f == "compose.yaml" and ip == "127.0.0.1"]
+        want = int(PLACEHOLDER_PORT) if a.template else (min(mine) if mine else None)
+        if not a.template and owners and want is None:
+            r.fail(f"{repo} isn't in the port list.", "compose.yaml",
+                   fix=f"add a row for it in {HANDBOOK}/ports.md (next free port), then use that port.")
+        if want:
             if want in local_ports:
                 r.ok(f"compose.yaml uses its listed port {want}")
             else:
                 got = ", ".join(map(str, local_ports)) or "none"
                 r.fail(f"compose.yaml should publish 127.0.0.1:{want} (from the port list); it publishes {got}.",
                        "compose.yaml", fix=f'ports: ["127.0.0.1:{want}:8000"]. See {HANDBOOK}/ports.md')
+
+    # 3b. --live (on your PC): is one of our ports in use right now by a container from another project?
+    if a.live:
+        project = repo
+        if "compose.yaml" in files:
+            m = re.search(r"^name:\s*([\w.-]+)", read_text(root / "compose.yaml") or "", re.MULTILINE)
+            project = m[1] if m else root.name
+        busy = live_ports()
+        if busy is None:
+            r.ok("live check skipped (Docker isn't running)")
+        else:
+            clash = 0
+            for f, n, ip, host, inside in published:
+                for container, other in busy.get(host, []):
+                    if other != project:
+                        clash += 1
+                        r.fail(f"Port {host} is in use right now by {container} (project {other or 'unknown'}).", f, n,
+                               fix=f"stop it (docker compose -p {other} down) or fix whichever of the two isn't using its listed port.")
+            if not clash:
+                r.ok("none of these ports is in use by another project right now")
 
     # 4. README says what's real
     readme = read_text(root / "README.md") if "README.md" in files else None
